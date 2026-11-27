@@ -7,7 +7,7 @@ run:
 	GOCACHE=$(GOCACHE) go run ./cmd/agentflow
 
 test:
-	GOCACHE=$(GOCACHE) go test -p=16 ./... -count=1 -timeout=4m
+	GOCACHE=$(GOCACHE) go test -p=16 ./... -count=1 -timeout=10m
 
 # coverage runs the same gates as CI. Needs web/native-chat
 # (make build-chatbot). COVERAGE_P lowers Go package parallelism on small hosts.

@@ -216,18 +216,60 @@ jobs:
           name: first-run-results
           path: e2e/test-results/
           if-no-files-found: ignore
+  go-race:
+    # Concurrency-heavy packages under the race detector. A package a branch has
+    # not introduced yet is skipped, so the baseline branch never fails on it.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Race detector on the notification and interaction packages
+        run: |
+          pkgs=""
+          for p in ./internal/botinteraction ./internal/notification ./internal/larkcli; do
+            if [ -d "$p" ]; then
+              pkgs="$pkgs $p"
+            else
+              echo "$p is not in this branch yet, skipping"
+            fi
+          done
+          if [ -z "$pkgs" ]; then
+            echo "no race-checked package exists in this branch"
+            exit 0
+          fi
+          go test -race -p=1 $pkgs -count=1 -timeout=600s
+  gofmt:
+    # Tracked Go files only: generated or untracked files cannot fail a PR.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Require gofmt on every tracked Go file
+        run: |
+          unformatted=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
+          if [ -n "$unformatted" ]; then
+            printf '::error::gofmt needed:\n%s\n' "$unformatted"
+            exit 1
+          fi
+          echo "gofmt clean on $(git ls-files '*.go' | wc -l | tr -d ' ') tracked Go files"
   platform-required:
     # Stable check name for branch protection. An admin marks this required
     # in GitHub; the workflow does not change repository settings.
     name: platform-required
     if: always()
-    needs: [core, browser, first-run]
+    needs: [core, browser, first-run, go-race, gofmt]
     runs-on: ubuntu-latest
     steps:
       - name: Require every platform job to pass
         working-directory: ${{ runner.temp }}
         run: |
-          if [[ "${{ needs.core.result }}" != "success" || "${{ needs.browser.result }}" != "success" || "${{ needs.first-run.result }}" != "success" ]]; then
-            echo "core=${{ needs.core.result }} browser=${{ needs.browser.result }} first-run=${{ needs.first-run.result }}" >&2
+          if [[ "${{ needs.core.result }}" != "success" || "${{ needs.browser.result }}" != "success" || "${{ needs.first-run.result }}" != "success" || "${{ needs.go-race.result }}" != "success" || "${{ needs.gofmt.result }}" != "success" ]]; then
+            echo "core=${{ needs.core.result }} browser=${{ needs.browser.result }} first-run=${{ needs.first-run.result }} go-race=${{ needs.go-race.result }} gofmt=${{ needs.gofmt.result }}" >&2
             exit 1
           fi

@@ -7,6 +7,10 @@ Preserve the platform architecture; keep deployment-specific adapters isolated. 
 本文件面向所有在仓库内工作的 AI agent 与人类贡献者，约定 repo 层与 handler 层的结构规则。
 新增代码必须遵守；发现历史偏差时先归位再继续。
 
+## 分支
+
+开新分支时从 PR 基线 `origin/zcode-local-login` 切出：`git switch -c <名字> origin/HEAD`；`main` 只跟随 `upstream/main`。
+
 ## repo 层（internal/repo）
 
 每个领域一个 Repo，文件与方法一一归属：

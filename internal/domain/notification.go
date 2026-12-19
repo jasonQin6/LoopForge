@@ -8,12 +8,21 @@ type BotChat struct {
 	Type            string `json:"type"`
 	LastMessageTime string `json:"lastMessageTime,omitempty"`
 }
+
+// Notification channel kinds. The zero value is WeCom so bots saved before
+// Feishu existed keep working without a migration.
+const (
+	BotChannelWeCom  = "wecom"
+	BotChannelFeishu = "feishu"
+)
+
 type NotificationBot struct {
 	ID                 string     `json:"id"`
 	ProjectID          string     `json:"projectId"`
 	OwnerID            int64      `json:"ownerId"`
 	Model              string     `json:"model,omitempty"`
 	Name               string     `json:"name"`
+	Type               string     `json:"type,omitempty"`
 	BotID              string     `json:"botId"`
 	InteractionEnabled bool       `json:"interactionEnabled"`
 	Enabled            bool       `json:"enabled"`
@@ -24,6 +33,15 @@ type NotificationBot struct {
 	CreatedAt          time.Time  `json:"createdAt"`
 	UpdatedAt          time.Time  `json:"updatedAt"`
 }
+
+// ChannelKind reports the bot's notification channel, defaulting to WeCom.
+func (b NotificationBot) ChannelKind() string {
+	if b.Type == BotChannelFeishu {
+		return BotChannelFeishu
+	}
+	return BotChannelWeCom
+}
+
 type NotificationBinding struct {
 	BotID         string   `json:"botId"`
 	Events        []string `json:"events"` // succeeded, failed, waiting

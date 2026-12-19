@@ -116,6 +116,7 @@ func (h *notificationHandlers) save(c *gin.Context, old *domain.NotificationBot)
 	var req struct {
 		ProjectID          string  `json:"projectId"`
 		Name               string  `json:"name"`
+		Type               string  `json:"type"`
 		BotID              string  `json:"botId"`
 		Secret             string  `json:"secret"`
 		Enabled            bool    `json:"enabled"`
@@ -127,20 +128,41 @@ func (h *notificationHandlers) save(c *gin.Context, old *domain.NotificationBot)
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
+	req.Type = strings.TrimSpace(req.Type)
 	req.BotID = strings.TrimSpace(req.BotID)
 	req.Secret = strings.TrimSpace(req.Secret)
-	if req.Name == "" || len([]rune(req.Name)) > 80 || req.BotID == "" || len(req.BotID) > 191 || len(req.Secret) > 512 {
-		c.JSON(400, gin.H{"error": "请填写有效的名称、Bot ID 和 Secret"})
+	// A bot keeps its channel: leaving type out on update means "unchanged".
+	if old != nil && req.Type == "" {
+		req.Type = old.ChannelKind()
+	}
+	if req.Type == "" {
+		req.Type = domain.BotChannelWeCom
+	}
+	if req.Type != domain.BotChannelWeCom && req.Type != domain.BotChannelFeishu {
+		c.JSON(400, gin.H{"error": "不支持的通知通道类型"})
 		return
 	}
-	bot := domain.NotificationBot{ID: "bot-" + randomID(), ProjectID: strings.TrimSpace(req.ProjectID), Name: req.Name, BotID: req.BotID, Enabled: req.Enabled, Health: "unchecked"}
+	credentialLabel := "Bot ID"
+	if req.Type == domain.BotChannelFeishu {
+		credentialLabel = "App ID"
+	}
+	if req.Name == "" || len([]rune(req.Name)) > 80 || req.BotID == "" || len(req.BotID) > 191 || len(req.Secret) > 512 {
+		c.JSON(400, gin.H{"error": "请填写有效的名称、" + credentialLabel + " 和 Secret"})
+		return
+	}
+	bot := domain.NotificationBot{ID: "bot-" + randomID(), ProjectID: strings.TrimSpace(req.ProjectID), Name: req.Name, Type: req.Type, BotID: req.BotID, Enabled: req.Enabled, Health: "unchecked"}
 	if old != nil {
+		if old.ChannelKind() != req.Type {
+			c.JSON(400, gin.H{"error": "通知通道类型创建后不可修改，请删除后新建"})
+			return
+		}
 		bot = *old
 		bot.Name = req.Name
+		bot.Type = req.Type
 		bot.Enabled = req.Enabled
 		if old.BotID != req.BotID {
 			if req.Secret == "" {
-				c.JSON(400, gin.H{"error": "修改 Bot ID 时必须同时填写新 Secret"})
+				c.JSON(400, gin.H{"error": "修改" + credentialLabel + "时必须同时填写新 Secret"})
 				return
 			}
 			bot.BotID = req.BotID
@@ -199,8 +221,8 @@ func (h *notificationHandlers) save(c *gin.Context, old *domain.NotificationBot)
 			return
 		}
 		for _, existing := range bots {
-			if existing.BotID == bot.BotID && existing.ID != bot.ID && bot.Enabled {
-				c.JSON(409, gin.H{"error": "这只企业微信 Bot 已在另一个配置中启用对话，请复用原配置"})
+			if existing.BotID == bot.BotID && existing.ChannelKind() == bot.ChannelKind() && existing.ID != bot.ID && bot.Enabled {
+				c.JSON(409, gin.H{"error": "这个" + channelLabel(bot.ChannelKind()) + "应用已在另一个配置中启用对话，请复用原配置"})
 				return
 			}
 		}
@@ -290,14 +312,8 @@ func (h *notificationHandlers) test(c *gin.Context) {
 	}
 	if err := h.service.Send(c.Request.Context(), bot, bot.Target.ID, content); err != nil {
 		status := "failed"
-		var pe *notification.ProviderError
-		if errors.As(err, &pe) {
-			switch pe.Code {
-			case 850003, 853004:
-				status = "awaiting_authorization"
-			case 404:
-				status = "target_unavailable"
-			}
+		if classified := notification.ProviderStatus(err); classified != "" {
+			status = classified
 		}
 		_ = h.repo.FinishNotification(item, status, err.Error(), now)
 		h.providerError(c, err)
@@ -310,12 +326,13 @@ func (h *notificationHandlers) test(c *gin.Context) {
 	c.JSON(200, gin.H{"success": true, "targetName": bot.Target.Name})
 }
 func (h *notificationHandlers) providerError(c *gin.Context, err error) {
-	code := 0
-	var pe *notification.ProviderError
-	if errors.As(err, &pe) {
-		code = pe.Code
+	c.JSON(502, gin.H{"error": err.Error(), "code": notification.ProviderCode(err)})
+}
+func channelLabel(kind string) string {
+	if kind == domain.BotChannelFeishu {
+		return "飞书"
 	}
-	c.JSON(502, gin.H{"error": err.Error(), "code": code})
+	return "企业微信"
 }
 func (h *notificationHandlers) deliveries(c *gin.Context) {
 	projectID := strings.TrimSpace(c.Query("projectId"))

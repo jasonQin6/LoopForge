@@ -2,6 +2,7 @@ package botinteraction
 
 import (
 	"agentflow/internal/domain"
+	"agentflow/internal/larkcli"
 	"agentflow/internal/repo"
 	"context"
 	"crypto/rand"
@@ -17,11 +18,29 @@ import (
 
 type Generate func(context.Context, domain.NotificationBot, domain.BotConversation, []domain.BotInteraction, domain.BotInteraction) (string, error)
 type Action func(context.Context, domain.NotificationBot, domain.BotInteraction, domain.BotConversation) (string, error)
+
+// conversationConn is the outbound half of a bot conversation transport.
+// WeCom streams replies over its WebSocket; the Feishu lark-cli transport
+// refuses streaming, so process() sends its final reply as a plain message.
+type conversationConn interface {
+	closed() <-chan struct{}
+	stream(ctx context.Context, item domain.BotInteraction, content string, finish bool) error
+	streamState(id string) *responseStream
+	streamWithState(ctx context.Context, item domain.BotInteraction, content string, finish bool, state *responseStream) error
+	progressTurn(ctx context.Context, item domain.BotInteraction, chatID string) (context.Context, func())
+	send(ctx context.Context, chatID, text string) error
+	sendCard(ctx context.Context, chatID string, card map[string]any) error
+	updateActionCard(ctx context.Context, item domain.BotInteraction, reply string, final bool) error
+	forget(id string)
+	close()
+}
+
 type Service struct {
 	Store    *repo.Store
 	Generate Generate
 	Action   Action
 	URL      string
+	Lark     *larkcli.Command
 	mu       sync.Mutex
 	running  map[string]*connection
 	Done     chan struct{}
@@ -31,7 +50,7 @@ type connection struct {
 	bot    domain.NotificationBot
 	cancel context.CancelFunc
 	done   chan struct{}
-	socket *socket
+	conn   conversationConn
 }
 
 func randomID() string {
@@ -46,7 +65,7 @@ func New(store *repo.Store) *Service {
 	if endpoint == "" {
 		endpoint = "wss://openws.work.weixin.qq.com"
 	}
-	return &Service{Store: store, URL: endpoint, running: map[string]*connection{}, Done: make(chan struct{})}
+	return &Service{Store: store, URL: endpoint, Lark: larkcli.New(), running: map[string]*connection{}, Done: make(chan struct{})}
 }
 func (s *Service) Start(ctx context.Context) {
 	s.start.Do(func() {
@@ -159,26 +178,32 @@ func (s *Service) run(ctx context.Context, c *connection) {
 			s.state(c.bot, owner, "error", "机器人凭据不可用")
 			return
 		}
-		var ws *socket
-		ws, err = dial(runCtx, s.URL, c.bot.BotID, secret, func(received *socket, f Frame) {
-			s.receive(runCtx, c.bot, f, received)
-		})
+		var conn conversationConn
+		if c.bot.ChannelKind() == domain.BotChannelFeishu {
+			conn, err = feishuDial(runCtx, s.Lark, c.bot, secret, func(ev feishuEvent) {
+				s.receiveFeishu(c.bot, ev)
+			})
+		} else {
+			conn, err = dial(runCtx, s.URL, c.bot.BotID, secret, func(received *socket, f Frame) {
+				s.receive(runCtx, c.bot, f, received)
+			})
+		}
 		if err == nil {
 			s.mu.Lock()
-			c.socket = ws
+			c.conn = conn
 			s.mu.Unlock()
 			s.state(c.bot, owner, "connected", "")
-			err = s.process(runCtx, c.bot, owner, ws)
-			ws.close()
+			err = s.process(runCtx, c.bot, owner, conn)
+			conn.close()
 			s.mu.Lock()
-			c.socket = nil
+			c.conn = nil
 			s.mu.Unlock()
 			backoff = time.Second
 		}
 		if runCtx.Err() != nil {
 			return
 		}
-		s.state(c.bot, owner, "reconnecting", "连接中断，正在重连")
+		s.state(c.bot, owner, "reconnecting", reconnectDetail(c.bot, err))
 		timer := time.NewTimer(backoff)
 		select {
 		case <-runCtx.Done():
@@ -246,7 +271,7 @@ func normalizeIncoming(bot domain.NotificationBot, f Frame) (domain.BotInteracti
 	}
 	return domain.BotInteraction{ID: repo.BotMessageID(bot.BotID, incoming.MessageID), BotID: bot.ID, SenderID: incoming.From.UserID, RequestID: f.Headers.RequestID, Content: text, Quote: domain.NotificationText(incoming.Quote.Text.Content, 8000), Action: action, DeliveryID: delivery, CardTaskID: incoming.Event.TaskID}, kind, chat, true
 }
-func (s *Service) receive(ctx context.Context, bot domain.NotificationBot, f Frame, ws *socket) {
+func (s *Service) receive(ctx context.Context, bot domain.NotificationBot, f Frame, conn conversationConn) {
 	item, kind, chat, ok := normalizeIncoming(bot, f)
 	if !ok {
 		if f.Cmd == "aibot_event_callback" {
@@ -277,8 +302,20 @@ func (s *Service) receive(ctx context.Context, bot domain.NotificationBot, f Fra
 	// within the callback window rather than consuming it with a receipt-only update.
 
 	if item.Action == "" {
-		state := ws.streamState(item.ID)
-		go func() { _ = ws.streamWithState(ctx, item, "已收到，正在处理…", false, state) }()
+		state := conn.streamState(item.ID)
+		go func() { _ = conn.streamWithState(ctx, item, "已收到，正在处理…", false, state) }()
+	}
+}
+
+// receiveFeishu enqueues one inbound lark-cli event; the Feishu transport has
+// no streaming ack, so users simply wait for the final reply.
+func (s *Service) receiveFeishu(bot domain.NotificationBot, ev feishuEvent) {
+	item, kind, chat, ok := normalizeFeishuIncoming(bot, ev)
+	if !ok {
+		return
+	}
+	if _, err := s.Store.EnqueueBotInteraction(item, kind, chat); err != nil {
+		log.Printf("feishu event enqueue failed message=%t sender=%t chat_type=%s", ev.MessageID != "", ev.SenderID != "", ev.ChatType)
 	}
 }
 
@@ -296,14 +333,14 @@ func newConversationCommand(content string) bool {
 	}
 	return text == "/new" || text == "开启新会话" || text == "新会话"
 }
-func (s *Service) process(ctx context.Context, bot domain.NotificationBot, owner string, ws *socket) error {
+func (s *Service) process(ctx context.Context, bot domain.NotificationBot, owner string, conn conversationConn) error {
 	ticker := time.NewTicker(300 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-ws.done:
+		case <-conn.closed():
 			return errors.New("连接中断")
 		case <-ticker.C:
 		}
@@ -343,7 +380,7 @@ func (s *Service) process(ctx context.Context, bot domain.NotificationBot, owner
 			if err = s.Store.SetBotCardTaskID(item.ID, taskID); err != nil {
 				return err
 			}
-			if err = ws.request(ctx, "aibot_send_msg", "", map[string]any{"chatid": conv.ChatID, "msgtype": "template_card", "template_card": card}); err != nil {
+			if err = conn.sendCard(ctx, conv.ChatID, card); err != nil {
 				var business *ReplyError
 				if errors.As(err, &business) {
 					if err = s.Store.FailBotReply(item.ID, business.Error()); err != nil {
@@ -382,7 +419,7 @@ func (s *Service) process(ctx context.Context, bot domain.NotificationBot, owner
 				turnCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 				var stopProgress func()
 				if item.Action == "" {
-					turnCtx, stopProgress = ws.progressTurn(turnCtx, *item)
+					turnCtx, stopProgress = conn.progressTurn(turnCtx, *item, conv.ChatID)
 				}
 				if item.Action != "" {
 					if s.Action == nil {
@@ -428,7 +465,7 @@ func (s *Service) process(ctx context.Context, bot domain.NotificationBot, owner
 			item.LastError = detail
 		}
 		if item.Action != "" && item.Action != "notification_details" && item.CardTaskID != "" && item.LastError != ErrCardActionDeferred.Error() {
-			if updateErr := ws.updateActionCard(ctx, *item, item.Reply, true); updateErr != nil {
+			if updateErr := conn.updateActionCard(ctx, *item, item.Reply, true); updateErr != nil {
 				code := 0
 				var business *ReplyError
 				if errors.As(updateErr, &business) {
@@ -438,14 +475,14 @@ func (s *Service) process(ctx context.Context, bot domain.NotificationBot, owner
 			}
 		}
 		if item.Action == "" {
-			err = ws.stream(ctx, *item, item.Reply, true)
+			err = conn.stream(ctx, *item, item.Reply, true)
 			if err != nil {
-				err = ws.send(ctx, conv.ChatID, item.Reply)
+				err = conn.send(ctx, conv.ChatID, item.Reply)
 			}
 		} else {
-			err = ws.send(ctx, conv.ChatID, item.Reply)
+			err = conn.send(ctx, conv.ChatID, item.Reply)
 		}
-		ws.streams.Delete(item.ID)
+		conn.forget(item.ID)
 		if err != nil {
 			var business *ReplyError
 			if errors.As(err, &business) {

@@ -49,4 +49,4 @@ Which automated cases protect each user-facing capability, and what they need. "
 ## Not covered automatically
 
 - Paid Codex and Claude Code executions; installed native CLIs, custom gateway protocols, MCP calls, tool restrictions and credential boundaries are exercised with local fixture services.
-- WeCom notification bots and knowledge services, which need operator accounts.
+- WeCom and Feishu notification bots and knowledge services, which need operator accounts.

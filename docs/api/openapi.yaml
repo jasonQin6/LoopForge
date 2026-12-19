@@ -3362,7 +3362,7 @@ paths:
           schema: {type: string}
       responses:
         "200":
-          description: Public Bot records, without credentials
+          description: Public Bot records, without credentials. Each record names its channel in type - wecom (also for bots saved before channels existed) or feishu
           content:
             application/json:
               schema: {type: array, items: {type: object}}
@@ -3384,7 +3384,7 @@ paths:
           description: Bot management permission required
   /api/bot-bindings:
     get:
-      summary: List the logged-in user's WeCom identity bindings
+      summary: List the logged-in user's chat identity bindings (WeCom or Feishu)
       operationId: listBotUserBindings
       responses:
         "200":
@@ -3393,7 +3393,7 @@ paths:
           description: Interactive browser login required
   /api/bot-bindings/{id}:
     delete:
-      summary: Revoke the logged-in user's WeCom identity binding
+      summary: Revoke the logged-in user's chat identity binding
       operationId: revokeBotUserBinding
       parameters:
         - name: id
@@ -3411,7 +3411,7 @@ paths:
           description: Binding does not belong to the current user
   /api/bot-bindings/claim:
     post:
-      summary: Nominate the logged-in account; original WeCom sender must confirm
+      summary: Nominate the logged-in account; the original chat sender must confirm
       operationId: claimBotUserBinding
       requestBody:
         required: true

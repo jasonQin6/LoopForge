@@ -108,6 +108,15 @@ func botIdentityCommand(content string) string {
 	return text
 }
 
+// botAccountLabel names the chat account in user-facing replies; the WeCom
+// wording stays exactly as before.
+func botAccountLabel(kind string) string {
+	if kind == domain.BotChannelFeishu {
+		return "飞书"
+	}
+	return "企微"
+}
+
 // Only platform login nominates an account. The trusted callback from the
 // original WeCom sender must submit the browser-only code before it takes effect.
 func (h *botIdentityHandlers) message(bot domain.NotificationBot, item domain.BotInteraction) (bool, string, error) {
@@ -115,7 +124,7 @@ func (h *botIdentityHandlers) message(bot domain.NotificationBot, item domain.Bo
 	if text == "/unbind" || text == "解除绑定" {
 		binding, err := h.repo.BotUserBinding(bot.BotID, item.SenderID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return true, "当前企微账号尚未绑定平台账号。发送“绑定账号”可进行关联。", nil
+			return true, "当前" + botAccountLabel(bot.ChannelKind()) + "账号尚未绑定平台账号。发送“绑定账号”可进行关联。", nil
 		}
 		if err != nil {
 			return true, "", err
@@ -123,7 +132,7 @@ func (h *botIdentityHandlers) message(bot domain.NotificationBot, item domain.Bo
 		if err := h.repo.RevokeBotUserBinding(binding.ID, binding.UserID, time.Now().UTC()); err != nil {
 			return true, "", err
 		}
-		return true, "已解除当前企微账号与平台账号的绑定，旧确认码已失效。需要重新关联时，请发送“绑定账号”。", nil
+		return true, "已解除当前" + botAccountLabel(bot.ChannelKind()) + "账号与平台账号的绑定，旧确认码已失效。需要重新关联时，请发送“绑定账号”。", nil
 	}
 
 	if strings.HasPrefix(text, "/bind ") {

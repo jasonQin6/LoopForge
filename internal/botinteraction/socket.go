@@ -14,9 +14,15 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-type ReplyError struct{ Code int }
+type ReplyError struct {
+	Code    int
+	Message string
+}
 
 func (e *ReplyError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
 	return "企业微信拒绝了这次回复，请检查接收会话和 Bot 授权"
 }
 
@@ -146,7 +152,12 @@ func dial(ctx context.Context, url, botID, secret string, onFrame func(*socket, 
 	}()
 	return s, nil
 }
-func (s *socket) close() { s.cancel(); s.conn.Close() }
+func (s *socket) close()                  { s.cancel(); s.conn.Close() }
+func (s *socket) closed() <-chan struct{} { return s.done }
+func (s *socket) sendCard(ctx context.Context, chatID string, card map[string]any) error {
+	return s.request(ctx, "aibot_send_msg", "", map[string]any{"chatid": chatID, "msgtype": "template_card", "template_card": card})
+}
+func (s *socket) forget(id string) { s.streams.Delete(id) }
 func (s *socket) request(ctx context.Context, cmd, id string, body any) error {
 	if ctx.Err() != nil {
 		return ctx.Err()

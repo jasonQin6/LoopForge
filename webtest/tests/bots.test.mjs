@@ -94,3 +94,52 @@ test('bot pure helpers enforce permissions, filtering, and status labels', async
   assert.match(values.target, /Alice/);
   assert.equal(values.allowed, true);
 });
+
+test('bot editor switches a new bot to Feishu and keeps a saved channel fixed', async (t) => {
+  const app = await loadApp();
+  t.after(app.close);
+  app.router.post('/api/notification-bots', (call) => ({
+    id: 'bot-feishu', projectId: 'project-1', ownerId: 'user-1', type: call.body.type, name: call.body.name,
+    botId: call.body.botId, model: 'glm-5.3-flash-ioa', enabled: true, interactionEnabled: false,
+    secretConfigured: true, health: 'unchecked', target: null,
+  }));
+  app.evaluate(`botUI.projectId=state.projectFilter;botUI.items=[];botUI.loading=false;renderBots();botOpenEditor(null)`);
+  const host = () => app.document.querySelector('#botsContent');
+  // A new bot starts on WeCom with WeCom labels.
+  assert.equal(host().querySelector('#botForm select[name="type"]').value, 'wecom');
+  assert.equal(host().querySelector('#botForm').elements.botId.placeholder, '企业微信智能机器人 Bot ID');
+  assert.doesNotMatch(host().textContent, /飞书应用准备/);
+
+  const select = host().querySelector('#botForm select[name="type"]');
+  host().querySelector('#botForm').elements.name.value = 'Feishu Bot';
+  select.value = 'feishu';
+  select.dispatchEvent(new app.window.Event('change', { bubbles: true }));
+  // The form is redrawn for Feishu and what was typed survives the switch.
+  const form = host().querySelector('#botForm');
+  assert.equal(form.elements.type.value, 'feishu');
+  assert.match(form.textContent, /App ID/);
+  assert.equal(form.elements.botId.placeholder, '飞书企业自建应用 App ID（cli_ 开头）');
+  assert.equal(form.elements.secret.placeholder, '填写应用 App Secret');
+  assert.match(form.textContent, /飞书应用准备/);
+  assert.match(form.textContent, /使用长连接接收事件/);
+  assert.equal(form.elements.name.value, 'Feishu Bot');
+  assert.equal(app.document.activeElement, form.elements.type, 'focus returns to the redrawn channel control');
+
+  form.elements.botId.value = 'cli_app';
+  form.elements.secret.value = 'app-secret';
+  form.dispatchEvent(new app.window.Event('input', { bubbles: true }));
+  form.dispatchEvent(new app.window.Event('submit', { bubbles: true, cancelable: true }));
+  await settle(8);
+  const body = app.router.calls.find(c => c.method === 'POST' && c.path === '/api/notification-bots').body;
+  assert.equal(body.type, 'feishu');
+  assert.equal(body.botId, 'cli_app');
+  assert.equal(app.evaluate(`botUI.step`), 2);
+
+  // The list names the channel, and the saved bot can no longer choose another one.
+  app.evaluate(`botUI.tab='list';renderBots()`);
+  assert.equal(host().querySelector('.bot-chip-channel').textContent, '飞书');
+  app.evaluate(`botUI.tab='edit';botGoStep(1)`);
+  assert.equal(host().querySelector('#botForm select[name="type"]'), null);
+  assert.equal(host().querySelector('#botForm input[disabled]').value, '飞书');
+  assert.equal(host().querySelector('#botForm').elements.secret.placeholder, '已配置 · 留空保留，填写则替换');
+});

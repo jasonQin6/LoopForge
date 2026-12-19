@@ -68,7 +68,8 @@ var errorsStreamUnavailable = errors.New("流式回复不可用")
 
 // progressTurn keeps slow-model and queued work visible in one reply bubble.
 // Status publication is non-blocking so network delays cannot stall model tools.
-func (s *socket) progressTurn(ctx context.Context, item domain.BotInteraction) (context.Context, func()) {
+// The chat id is unused here: replies stream into the bubble being answered.
+func (s *socket) progressTurn(ctx context.Context, item domain.BotInteraction, _ string) (context.Context, func()) {
 	updates := make(chan string, 1)
 	publish := func(status string) {
 		select {

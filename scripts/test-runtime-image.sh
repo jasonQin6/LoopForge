@@ -30,5 +30,6 @@ case "${LOOPFORGE_EXPECT_CODEBUDDY:-optional}" in
 esac
 dsh --version
 wecom-cli --version
+lark-cli --version
 printf 'Runtime image compatibility checks passed.\n'
 CHECK

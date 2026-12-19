@@ -81,7 +81,7 @@ func (r *NotificationsRepo) SaveNotificationBot(b domain.NotificationBot, secret
 				if err := json.Unmarshal(peer.Payload, &other); err != nil {
 					return err
 				}
-				if other.Enabled && other.InteractionEnabled && other.BotID == b.BotID {
+				if other.Enabled && other.InteractionEnabled && other.BotID == b.BotID && other.ChannelKind() == b.ChannelKind() {
 					return ErrInteractiveBotAlreadyExists
 				}
 			}
@@ -430,4 +430,4 @@ func (r *NotificationsRepo) NotificationDelivery(id string) (domain.Notification
 	return item, err
 }
 
-var ErrInteractiveBotAlreadyExists = fmt.Errorf("同一企业微信 Bot 只能有一个启用的对话配置")
+var ErrInteractiveBotAlreadyExists = fmt.Errorf("同一个机器人应用只能有一个启用的对话配置")

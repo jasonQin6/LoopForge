@@ -2,6 +2,7 @@ package notification
 
 import (
 	"agentflow/internal/domain"
+	"agentflow/internal/larkcli"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -29,6 +30,45 @@ type ProviderError struct {
 
 func (e *ProviderError) Error() string {
 	return fmt.Sprintf("企业微信错误 %d：%s", e.Code, e.Message)
+}
+
+// ProviderStatus maps a transport failure onto the delivery status vocabulary
+// (awaiting_authorization / target_unavailable); empty means a generic failure.
+// A WeCom failure is classified by its code, a Feishu one by its reason.
+func ProviderStatus(err error) string {
+	var pe *ProviderError
+	if errors.As(err, &pe) {
+		switch pe.Code {
+		case 850003, 853004:
+			return "awaiting_authorization"
+		case 404:
+			return "target_unavailable"
+		}
+		return ""
+	}
+	var le *larkcli.Error
+	if errors.As(err, &le) {
+		switch le.Class {
+		case larkcli.ReasonAuthorization:
+			return "awaiting_authorization"
+		case larkcli.ReasonUnavailable:
+			return "target_unavailable"
+		}
+	}
+	return ""
+}
+
+// ProviderCode reports the upstream code carried by a transport failure.
+func ProviderCode(err error) int {
+	var pe *ProviderError
+	if errors.As(err, &pe) {
+		return pe.Code
+	}
+	var le *larkcli.Error
+	if errors.As(err, &le) {
+		return le.Code
+	}
+	return 0
 }
 func failure(code int) *ProviderError {
 	message := "请求失败，请检查机器人授权或稍后重试"

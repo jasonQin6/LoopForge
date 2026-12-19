@@ -3,6 +3,7 @@ package notification
 import (
 	"agentflow/internal/botinteraction"
 	"agentflow/internal/domain"
+	"agentflow/internal/larkcli"
 	"agentflow/internal/repo"
 	"context"
 	"crypto/rand"
@@ -17,6 +18,7 @@ import (
 type Service struct {
 	Store          *repo.Store
 	Provider       Provider
+	Feishu         Provider
 	GenerateReport ReportGenerator
 	Interactions   *botinteraction.Service
 	PublicURL      string
@@ -24,7 +26,16 @@ type Service struct {
 
 func New(s *repo.Store) *Service {
 	base := strings.TrimRight(os.Getenv("AGENTFLOW_PUBLIC_URL"), "/")
-	return &Service{Store: s, Provider: NewCLIProvider(), PublicURL: base, Interactions: botinteraction.New(s)}
+	return &Service{Store: s, Provider: NewCLIProvider(), Feishu: NewFeishuProvider(), PublicURL: base, Interactions: botinteraction.New(s)}
+}
+
+// providerFor picks the transport for a bot's channel; Provider stays the
+// WeCom default and the test seam.
+func (s *Service) providerFor(bot domain.NotificationBot) Provider {
+	if bot.ChannelKind() == domain.BotChannelFeishu && s.Feishu != nil {
+		return s.Feishu
+	}
+	return s.Provider
 }
 func (s *Service) secret(bot domain.NotificationBot) (string, error) {
 	secret, err := s.Store.BotCredential(bot.ID)
@@ -38,12 +49,23 @@ func (s *Service) Sessions(ctx context.Context, bot domain.NotificationBot) ([]d
 	if err != nil {
 		return nil, err
 	}
-	chats, err := s.Provider.Sessions(ctx, bot.BotID, secret)
+	chats, err := s.providerFor(bot).Sessions(ctx, bot.BotID, secret)
+	if err == nil && bot.ChannelKind() == domain.BotChannelFeishu {
+		// lark-cli cannot enumerate p2p chats for bot identity, so single-chat
+		// targets come from conversations the bot has actually received.
+		if convs, convErr := s.Store.BotConversations(bot.ID); convErr == nil {
+			for _, conv := range convs {
+				if conv.ChatType != "single" || conv.ChatID == "" {
+					continue
+				}
+				chats = append(chats, domain.BotChat{ID: conv.ChatID, Name: feishuSingleChatName(conv.ChatID), Type: "single", LastMessageTime: conv.UpdatedAt.Format("2006-01-02 15:04:05")})
+			}
+		}
+	}
 	health := "ready"
 	if err != nil {
 		health = "error"
-		var pe *ProviderError
-		if errors.As(err, &pe) && (pe.Code == 850003 || pe.Code == 853004) {
+		if ProviderStatus(err) == "awaiting_authorization" {
 			health = "awaiting_authorization"
 		}
 	}
@@ -86,14 +108,14 @@ func (s *Service) send(ctx context.Context, bot domain.NotificationBot, targetID
 			return err
 		}
 	}
-	if len(delivery) > 0 && bot.InteractionEnabled && s.Interactions != nil && delivery[0].NodeID != "" && delivery[0].TargetType != "" && (delivery[0].EventType == "waiting" || delivery[0].EventType == "failed") {
+	if len(delivery) > 0 && bot.InteractionEnabled && bot.ChannelKind() == domain.BotChannelWeCom && s.Interactions != nil && delivery[0].NodeID != "" && delivery[0].TargetType != "" && (delivery[0].EventType == "waiting" || delivery[0].EventType == "failed") {
 		detailURL := ""
 		if base, err := url.Parse(s.PublicURL); err == nil && (base.Scheme == "https" || base.Scheme == "http") && base.Host != "" {
 			detailURL = s.PublicURL + "/#/runs/" + url.PathEscape(delivery[0].RunID)
 		}
 		return s.Interactions.QueueNotificationCard(ctx, bot, delivery[0], content, detailURL)
 	}
-	return s.Provider.Send(ctx, bot.BotID, secret, targetID, content)
+	return s.providerFor(bot).Send(ctx, bot.BotID, secret, targetID, content)
 }
 func (s *Service) Start(ctx context.Context) {
 	if s.Interactions != nil {
@@ -221,15 +243,15 @@ func (s *Service) ProcessOne(ctx context.Context) (bool, error) {
 	}
 	status := "pending"
 	detail := "发送失败，等待重试"
+	if classified := ProviderStatus(err); classified != "" {
+		status = classified
+	}
 	var pe *ProviderError
+	var le *larkcli.Error
 	if errors.As(err, &pe) {
 		detail = pe.Error()
-		switch pe.Code {
-		case 850003, 853004:
-			status = "awaiting_authorization"
-		case 404:
-			status = "target_unavailable"
-		}
+	} else if errors.As(err, &le) {
+		detail = le.Error()
 	}
 	if item.Attempts >= 5 && status == "pending" {
 		status = "failed"
